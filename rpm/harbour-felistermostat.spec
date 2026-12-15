@@ -13,7 +13,7 @@ Requires:   pyotherside-qml-plugin-python3-qt5
 Requires:   python3-base >= 3.11
 Requires:   python3-base < 3.12
 Requires:   python3-libs >= 3.11
-Requires:   sailfishsecrets
+Requires:   sailfishsecretsdaemon
 BuildRequires: pkgconfig(sailfishsecrets)
 BuildRequires: pkgconfig(sailfishapp) >= 1.0.2
 BuildRequires: pkgconfig(Qt5Core)

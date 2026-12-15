@@ -11,7 +11,6 @@ import logging
 import os
 from pathlib import Path
 import stat
-import subprocess
 import sys
 import tempfile
 import time
@@ -40,7 +39,6 @@ def validate_config(data):
 
 
 MAX_CONFIG_BYTES = 4096
-SECRET_HELPER = "/usr/bin/harbour-felistermostat"
 
 
 @contextmanager
@@ -51,7 +49,8 @@ def locked_config(path):
         info = destination.parent.stat(follow_symlinks=False)
         if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid():
             raise DeviceError("configPermissions")
-        destination.parent.chmod(0o700)
+        if stat.S_IMODE(info.st_mode) != 0o700:
+            destination.parent.chmod(0o700)
         fd = os.open(destination.parent / ".credentials.lock",
                      os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW | os.O_CLOEXEC | os.O_NONBLOCK, 0o600)
         try:
@@ -97,16 +96,25 @@ def secret_call(operation, slot, payload=b""):
     if operation not in ("read", "store", "delete") or slot not in ("a", "b"):
         raise DeviceError("configSecrets")
     try:
-        result = subprocess.run([SECRET_HELPER, "--secret-helper", operation, slot],
-                                input=payload, stdout=subprocess.PIPE,
-                                stderr=subprocess.DEVNULL, timeout=30, check=False)
-    except (OSError, subprocess.SubprocessError):
+        # Resolve the exported native bridge in this process only. No shell,
+        # external helper, D-Bus CLI, or credentials in process arguments.
+        import ctypes
+        native = ctypes.CDLL(None).felis_thermostat_secret
+        native.argtypes = [ctypes.c_char_p, ctypes.c_char_p, ctypes.c_char_p,
+                           ctypes.c_int, ctypes.POINTER(ctypes.c_char), ctypes.c_int,
+                           ctypes.POINTER(ctypes.c_int)]
+        native.restype = ctypes.c_int
+        output = ctypes.create_string_buffer(MAX_CONFIG_BYTES)
+        length = ctypes.c_int()
+        code = native(operation.encode("ascii"), slot.encode("ascii"), payload,
+                      len(payload), output, len(output), ctypes.byref(length))
+    except (ImportError, OSError, AttributeError, TypeError, ValueError):
         raise DeviceError("configSecrets") from None
-    if result.returncode == 3 and operation in ("read", "delete"):
+    if code == 3 and operation in ("read", "delete"):
         return None
-    if result.returncode != 0 or len(result.stdout) > MAX_CONFIG_BYTES:
+    if code != 0 or not 0 <= length.value <= MAX_CONFIG_BYTES:
         raise DeviceError("configSecrets")
-    return result.stdout
+    return output.raw[:length.value]
 
 
 def read_secret(slot):
