@@ -8,7 +8,7 @@ Security maintenance release for Sailfish OS.
 - Retain Sailjail isolation with Internet and Secrets permissions; strengthen executable hardening.
 - Preserve the existing UI, local Tuya LAN 3.4 controls and home-screen cover.
 
-The maintenance candidate passed 37 automated tests and 11 device checks on Jolla Phone 2026 with EMOS GoSmart P56211. No re-entry of the Local Key was required in the tested migration.
+The maintenance candidate passed 37 automated tests. Migration and normal operation were confirmed on Jolla Phone 2026 with EMOS GoSmart P56211. The final RPM passed ELF hardening checks and the maintainer confirmed the final smoke test.
 
 Install `harbour-felistermostat-1.0.2-1.aarch64.rpm` using the usual RPM upgrade procedure. Keep your original connection details in a trusted secure location if a downgrade is needed: older versions cannot read the new Secrets configuration marker.
 
