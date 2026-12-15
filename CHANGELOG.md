@@ -1,12 +1,12 @@
 # Changelog
 
-## 1.0.2 · security maintenance (candidate)
+## 1.0.2 · security maintenance
 
 - Migrate local connection details to owner-only Sailfish Secrets with transactional read-back verification.
 - Reject malformed temperatures, unsafe local destinations and off-step relative setpoint changes.
 - Tighten config file validation, limits, locking and permissions; retain Sailjail with the required Secrets permission.
 - Update cryptography/OpenSSL and urllib3; add PIE, RELRO/NOW and strong stack protection.
-- Extend simulated regression tests for migration, failure handling and protocol validation.
+- Extend simulated regression tests for migration, failure handling and protocol validation. Candidate validation: 37/37 automated tests and 11/11 device checks on Jolla Phone 2026, including migration under Sailjail.
 
 ## 1.0.1
 

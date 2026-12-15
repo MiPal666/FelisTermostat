@@ -1,13 +1,15 @@
-# FelisTermostat 1.0.0
+# FelisTermostat 1.0.2
 
-First public release for the Jolla Phone 2026 on Sailfish OS 5.2, tested with the EMOS GoSmart P56211. FelisTermostat connects directly to the thermostat over Tuya LAN 3.4. Everyday use works without an active Tuya Cloud API subscription.
+Security maintenance release for Sailfish OS.
 
-- View room and target temperatures, heating activity, operating mode and connection status.
-- Adjust the setpoint in 0.5 °C steps and control thermostat power and the physical keypad lock.
-- Select Auto, Temporary, Manual, Boost or Holiday. The thermostat continues to manage its weekly schedule.
-- See both temperatures and heating activity on the Sailfish home-screen cover.
-- Use the app in English or Czech.
+- Automatically migrate existing thermostat connection details to owner-only Sailfish Secrets; verify the new record before replacing the old configuration.
+- Harden configuration permissions, input validation and Tuya LAN status handling.
+- Update cryptography to 51.0.1 (OpenSSL 4.1.1 in the tested aarch64 wheel) and urllib3 to 2.8.1.
+- Retain Sailjail isolation with Internet and Secrets permissions; strengthen executable hardening.
+- Preserve the existing UI, local Tuya LAN 3.4 controls and home-screen cover.
 
-Install `harbour-felistermostat-1.0.0-24.aarch64.rpm` and enter the thermostat's IPv4 address, Device ID and Local Key in **Settings**. The README covers setup, manual builds and the tested compatibility. Other Tuya thermostat models are unverified.
+The maintenance candidate passed 37 automated tests and 11 device checks on Jolla Phone 2026 with EMOS GoSmart P56211. No re-entry of the Local Key was required in the tested migration.
 
-Project source is available from the [v1.0.0 tag](https://github.com/MiPal666/FelisTermostat/tree/v1.0.0) under GPL-3.0-or-later. The [dependency notices and source links](https://github.com/MiPal666/FelisTermostat/blob/v1.0.0/THIRD_PARTY.md) cover the bundled Python packages.
+Install `harbour-felistermostat-1.0.2-1.aarch64.rpm` using the usual RPM upgrade procedure. Keep your original connection details in a trusted secure location if a downgrade is needed: older versions cannot read the new Secrets configuration marker.
+
+See [README.md](README.md) and [THIRD_PARTY.md](THIRD_PARTY.md) for setup and dependencies.

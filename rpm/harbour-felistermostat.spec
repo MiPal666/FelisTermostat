@@ -4,7 +4,7 @@
 Name:       harbour-felistermostat
 Summary:    Local EMOS GoSmart thermostat control for Sailfish OS
 Version:    1.0.2
-Release:    0.1
+Release:    1
 License:    GPL-3.0-or-later
 Source0:    %{name}-%{version}.tar.bz2
 ExclusiveArch: aarch64
@@ -33,6 +33,11 @@ Uses local Tuya LAN communication over a direct IPv4 connection.
 
 %build
 %qmake5 FELISTERMOSTAT_BUILD_VERSION=%{version}-%{release}
+# SDK RPM flags can override qmake's earlier strong stack protector.
+# Replace only the standalone weaker flag in the generated Makefile.
+sed -i -E 's/(^|[[:space:]])-fstack-protector([[:space:]]|$)/\1-fstack-protector-strong\2/g' Makefile
+grep -E '^CXXFLAGS[[:space:]]*=.*-fstack-protector-strong([[:space:]]|$)' Makefile
+! grep -E '^CXXFLAGS[[:space:]]*=.*[[:space:]]-fstack-protector([[:space:]]|$)' Makefile
 %make_build
 
 %install
