@@ -32,6 +32,9 @@ def decode_status(response):
         raise DeviceError("response")
     if heating not in ("heat", "off") or type(target) is not int or type(current) is not int:
         raise DeviceError("response")
+    # Reject corrupt or implausible temperatures before permitting control writes.
+    if not MIN_TARGET <= target <= MAX_TARGET or not -1000 <= current <= 1500:
+        raise DeviceError("response")
     state = {
         "powered": powered,
         "mode": mode,
