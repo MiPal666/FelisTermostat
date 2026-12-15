@@ -3,6 +3,10 @@
 
 TARGET = harbour-felistermostat
 CONFIG += sailfishapp_no_deploy_qml sailfishapp c++11
+CONFIG += link_pkgconfig
+PKGCONFIG += sailfishapp sailfishsecrets
+QMAKE_CXXFLAGS += -fstack-protector-strong -fPIC
+QMAKE_LFLAGS += -pie -Wl,-z,relro,-z,now
 SOURCES += src/main.cpp
 TRANSLATIONS += $$files(translations/harbour-felistermostat-*.ts)
 !isEmpty(FELISTERMOSTAT_BUILD_VERSION): DEFINES += FELISTERMOSTAT_BUILD_VERSION=$$FELISTERMOSTAT_BUILD_VERSION

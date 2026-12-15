@@ -56,6 +56,7 @@ ApplicationWindow {
         case "configId": return qsTr("Enter the thermostat’s device ID.")
         case "configKey": return qsTr("The local key must be 16 ASCII characters long.")
         case "configSave": return qsTr("Could not save settings.")
+        case "configSecrets": return qsTr("Could not access Sailfish Secrets.")
         case "unreachable": return qsTr("Thermostat unavailable")
         case "session": return qsTr("Could not establish a Tuya LAN session")
         case "response": return qsTr("Invalid response from the thermostat")

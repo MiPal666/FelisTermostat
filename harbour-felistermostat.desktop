@@ -11,4 +11,4 @@ X-Nemo-Application-Type=silica-qt5
 [X-Sailjail]
 OrganizationName=cz.feliscatus
 ApplicationName=felistermostat
-Permissions=Internet
+Permissions=Internet;Secrets

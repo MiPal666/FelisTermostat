@@ -3,12 +3,15 @@
 
 """Asynchronous QML entry points called by PyOtherSide's worker."""
 
+from contextlib import contextmanager
+import fcntl
 import ipaddress
 import json
 import logging
 import os
 from pathlib import Path
 import stat
+import subprocess
 import sys
 import tempfile
 import time
@@ -20,35 +23,159 @@ def validate_config(data):
     if not isinstance(data, dict):
         raise DeviceError("configInvalid")
     address, device_id, key = (data.get(field) for field in ("ip", "id", "key"))
-    if not isinstance(device_id, str) or not device_id.strip():
+    if not isinstance(device_id, str) or not device_id.strip() or len(device_id) > 256:
         raise DeviceError("configId")
-    if not isinstance(key, str) or len(key) != 16 or not key.isascii():
+    if not isinstance(key, str) or len(key) != 16 or any(not 32 <= ord(ch) <= 126 for ch in key):
         raise DeviceError("configKey")
     try:
         if not isinstance(address, str):
             raise ValueError
         address = ipaddress.IPv4Address(address)
-        if not address.is_private or address.is_unspecified or int(address) == 0xffffffff:
+        if (not address.is_private or address.is_unspecified or address.is_loopback
+                or address.is_multicast or address.is_reserved or address.packed[0] == 0):
             raise ValueError
     except ValueError:
         raise DeviceError("configAddress") from None
     return {"ip": str(address), "id": device_id, "key": key}
 
 
-def load_config(path):
+MAX_CONFIG_BYTES = 4096
+SECRET_HELPER = "/usr/bin/harbour-felistermostat"
+
+
+@contextmanager
+def locked_config(path):
+    destination = Path(path)
     try:
-        with Path(path).open(encoding="utf-8") as source:
-            if stat.S_IMODE(os.fstat(source.fileno()).st_mode) != 0o600:
+        destination.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        info = destination.parent.stat(follow_symlinks=False)
+        if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid():
+            raise DeviceError("configPermissions")
+        destination.parent.chmod(0o700)
+        fd = os.open(destination.parent / ".credentials.lock",
+                     os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW | os.O_CLOEXEC | os.O_NONBLOCK, 0o600)
+        try:
+            info = os.fstat(fd)
+            if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid()
+                    or stat.S_IMODE(info.st_mode) != 0o600):
                 raise DeviceError("configPermissions")
-            data = json.load(source)
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            yield destination
+        finally:
+            os.close(fd)
+    except OSError:
+        raise DeviceError("configSave") from None
+
+
+def read_record(path):
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC | os.O_NONBLOCK)
+        with os.fdopen(fd, "rb") as source:
+            info = os.fstat(source.fileno())
+            if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid()
+                    or stat.S_IMODE(info.st_mode) != 0o600):
+                raise DeviceError("configPermissions")
+            payload = source.read(MAX_CONFIG_BYTES + 1)
+            if len(payload) > MAX_CONFIG_BYTES:
+                raise DeviceError("configInvalid")
+            data = json.loads(payload)
     except FileNotFoundError:
         raise DeviceError("configMissing") from None
-    except (OSError, ValueError):
+    except (OSError, ValueError, RecursionError):
         raise DeviceError("configInvalid") from None
+    if isinstance(data, dict) and set(data) == {"schema", "slot"}:
+        if type(data["schema"]) is int and data["schema"] == 1 and data["slot"] in ("a", "b"):
+            return data
+        raise DeviceError("configInvalid")
     try:
         return validate_config(data)
     except DeviceError:
         raise DeviceError("configInvalid") from None
+
+
+def secret_call(operation, slot, payload=b""):
+    if operation not in ("read", "store", "delete") or slot not in ("a", "b"):
+        raise DeviceError("configSecrets")
+    try:
+        result = subprocess.run([SECRET_HELPER, "--secret-helper", operation, slot],
+                                input=payload, stdout=subprocess.PIPE,
+                                stderr=subprocess.DEVNULL, timeout=30, check=False)
+    except (OSError, subprocess.SubprocessError):
+        raise DeviceError("configSecrets") from None
+    if result.returncode == 3 and operation in ("read", "delete"):
+        return None
+    if result.returncode != 0 or len(result.stdout) > MAX_CONFIG_BYTES:
+        raise DeviceError("configSecrets")
+    return result.stdout
+
+
+def read_secret(slot):
+    payload = secret_call("read", slot)
+    if not payload:
+        raise DeviceError("configSecrets")
+    try:
+        return validate_config(json.loads(payload))
+    except (ValueError, RecursionError, DeviceError):
+        raise DeviceError("configSecrets") from None
+
+
+def write_marker(destination, slot):
+    temporary = None
+    try:
+        with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=destination.parent,
+                                         prefix=".thermostat-", delete=False) as output:
+            temporary = Path(output.name)
+            json.dump({"schema": 1, "slot": slot}, output)
+            output.write("\n")
+            output.flush()
+            os.fsync(output.fileno())
+        os.replace(temporary, destination)
+        temporary = None
+        fd = os.open(destination.parent, os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC)
+        try:
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+    except OSError:
+        raise DeviceError("configSave") from None
+    finally:
+        if temporary is not None:
+            try:
+                temporary.unlink()
+            except OSError:
+                pass
+
+
+def store_config(destination, config, previous_slot=None):
+    slot = "b" if previous_slot == "a" else "a"
+    payload = json.dumps(config, ensure_ascii=True, separators=(",", ":")).encode("utf-8")
+    if len(payload) > MAX_CONFIG_BYTES:
+        raise DeviceError("configInvalid")
+    # Never overwrite the active record. A failed/interrupted transaction leaves
+    # either the old pointer or the fully verified new pointer usable.
+    secret_call("delete", slot)
+    secret_call("store", slot, payload)
+    if secret_call("read", slot) != payload:
+        raise DeviceError("configSecrets")
+    write_marker(destination, slot)
+    # Once the pointer is durable, the previous encrypted slot may be retired.
+    # A cleanup error cannot invalidate an already committed save. At most one
+    # inactive slot remains, and it is reclaimed before the next save.
+    try:
+        secret_call("delete", "b" if slot == "a" else "a")
+    except DeviceError:
+        pass
+
+
+def load_config(path):
+    with locked_config(path) as destination:
+        record = read_record(destination)
+        if "slot" in record:
+            return read_secret(record["slot"])
+        # Legacy plaintext file remains intact until Secrets has been read
+        # back and the non-secret pointer has been atomically committed.
+        store_config(destination, record)
+        return record
 
 
 def connection_settings(path):
@@ -60,16 +187,24 @@ def connection_settings(path):
     return {"settings": {"ip": config["ip"], "id": config["id"]}, "error": ""}
 
 
+def validate_edit(address, device_id, key):
+    if not isinstance(address, str) or not isinstance(device_id, str):
+        raise DeviceError("configInvalid")
+    if isinstance(key, str) and (len(key) != 16 or not key.isascii()):
+        # Ignore surrounding clipboard whitespace without changing a valid key.
+        key = key.strip()
+    return validate_config({"ip": address.strip(), "id": device_id.strip(), "key": key})
+
+
 def edited_config(path, address, device_id, key):
     if key == "":
         try:
             key = load_config(path)["key"]
-        except DeviceError:
-            raise DeviceError("configKey") from None
-    elif isinstance(key, str) and (len(key) != 16 or not key.isascii()):
-        # Ignore surrounding clipboard whitespace without changing an already valid key.
-        key = key.strip()
-    return validate_config({"ip": address.strip(), "id": device_id.strip(), "key": key})
+        except DeviceError as error:
+            if str(error) == "configMissing":
+                raise DeviceError("configKey") from None
+            raise
+    return validate_edit(address, device_id, key)
 
 
 def verify_connection(path, address, device_id, key):
@@ -82,31 +217,23 @@ def verify_connection(path, address, device_id, key):
 
 def save_connection(path, address, device_id, key):
     try:
-        config = edited_config(path, address, device_id, key)
+        with locked_config(path) as destination:
+            try:
+                record = read_record(destination)
+            except DeviceError as error:
+                if str(error) != "configMissing":
+                    raise
+                record = {}
+            previous_slot = record.get("slot")
+            if key == "":
+                if previous_slot:
+                    key = read_secret(previous_slot)["key"]
+                elif record:
+                    key = record["key"]
+            config = validate_edit(address, device_id, key)
+            store_config(destination, config, previous_slot)
     except DeviceError as error:
         return {"error": str(error)}
-
-    destination = Path(path)
-    temporary = None
-    try:
-        destination.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-        with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=destination.parent,
-                                         prefix=".thermostat-", delete=False) as output:
-            temporary = Path(output.name)
-            json.dump(config, output)
-            output.write("\n")
-            output.flush()
-            os.fsync(output.fileno())
-        os.replace(temporary, destination)
-        temporary = None
-    except OSError:
-        return {"error": "configSave"}
-    finally:
-        if temporary is not None:
-            try:
-                temporary.unlink()
-            except OSError:
-                pass
     return {"error": ""}
 
 
@@ -147,7 +274,7 @@ def change(config_path, command, confirmation_timeout=None):
     if command in ("increase", "decrease"):
         step = TARGET_STEP if command == "increase" else -TARGET_STEP
         dp, field, value = 16, "target", before["target"] + step
-        if not MIN_TARGET <= value <= MAX_TARGET:
+        if not MIN_TARGET <= value <= MAX_TARGET or (value - MIN_TARGET) % TARGET_STEP:
             return {"state": before, "error": "range"}
     elif isinstance(command, str) and command.startswith("target:"):
         try:

@@ -158,6 +158,10 @@ SPDX-License-Identifier: GPL-3.0-or-later
         <translation>Nastavení se nepodařilo uložit.</translation>
     </message>
     <message>
+        <source>Could not access Sailfish Secrets.</source>
+        <translation>Nelze získat přístup k Sailfish Secrets.</translation>
+    </message>
+    <message>
         <source>Thermostat unavailable</source>
         <translation>Termostat je nedostupný</translation>
     </message>
