@@ -58,7 +58,38 @@ public:
 // loop. The UI remains responsive, including system lock-code dialogs.
 class SecretBridge : public QObject {
 public:
-    using QObject::QObject;
+    explicit SecretBridge(QObject *parent = nullptr) : QObject(parent) {}
+    ~SecretBridge() override
+    {
+        shutdown();
+        // Destroy requests before the member SecretManager is destroyed.
+        const auto pendingChildren = children();
+        for (auto *child : pendingChildren)
+            delete child;
+    }
+
+    bool submit(const std::shared_ptr<SecretJob> &job)
+    {
+        QMutexLocker lock(&m_pendingMutex);
+        if (!m_accepting || m_pending)
+            return false;
+        m_pending = job;
+        QCoreApplication::postEvent(this, new SecretEvent(job));
+        return true;
+    }
+
+    void shutdown()
+    {
+        std::shared_ptr<SecretJob> job;
+        {
+            QMutexLocker lock(&m_pendingMutex);
+            m_accepting = false;
+            job = m_pending;
+        }
+        m_failed = true;
+        if (job)
+            complete(job, 4);
+    }
 
 protected:
     bool event(QEvent *event) override
@@ -66,10 +97,15 @@ protected:
         if (event->type() != static_cast<QEvent::Type>(secretEventType))
             return QObject::event(event);
         const auto job = static_cast<SecretEvent *>(event)->job;
+        bool abandoned;
         {
             QMutexLocker lock(&job->mutex);
-            if (job->abandoned)
-                return true;
+            abandoned = job->abandoned;
+        }
+        if (abandoned) {
+            m_failed = true;
+            complete(job, 4);
+            return true;
         }
         if (m_failed) {
             complete(job, 4);
@@ -124,12 +160,24 @@ protected:
 private:
     SecretManager m_manager;
     bool m_failed = false;
+    QMutex m_pendingMutex;
+    bool m_accepting = true;
+    std::shared_ptr<SecretJob> m_pending;
 
-    static void complete(const std::shared_ptr<SecretJob> &job, int code,
+    void complete(const std::shared_ptr<SecretJob> &job, int code,
                          const QByteArray &output = QByteArray())
     {
+        {
+            QMutexLocker lock(&m_pendingMutex);
+            if (m_pending == job)
+                m_pending.reset();
+        }
         QMutexLocker lock(&job->mutex);
-        if (job->done || job->abandoned)
+        if (job->abandoned) {
+            m_failed = true;
+            return;
+        }
+        if (job->done)
             return;
         job->code = code;
         if (code == 0)
@@ -151,7 +199,7 @@ private:
             request->deleteLater();
         });
         connect(request, &Request::statusChanged, request,
-                [request, timer, job, result]() {
+                [this, request, timer, job, result]() {
             if (request->status() != Request::Finished)
                 return;
             timer->stop();
@@ -192,7 +240,8 @@ extern "C" Q_DECL_EXPORT int felis_thermostat_secret(
     if (inputLength)
         job->payload = QByteArray(input, inputLength);
     QMutexLocker lock(&job->mutex);
-    QCoreApplication::postEvent(secretBridge, new SecretEvent(job));
+    if (!secretBridge->submit(job))
+        return 4;
     QElapsedTimer elapsed;
     elapsed.start();
     while (!job->done) {
@@ -229,6 +278,8 @@ int main(int argc, char *argv[])
 
     SecretBridge bridge;
     secretBridge = &bridge;
+    QObject::connect(app.data(), &QCoreApplication::aboutToQuit, &bridge,
+                     [&bridge]() { bridge.shutdown(); });
     QScopedPointer<QQuickView> view(SailfishApp::createView());
     const QString configPath = QStandardPaths::writableLocation(QStandardPaths::AppConfigLocation)
         + QStringLiteral("/thermostat.json");
