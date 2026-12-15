@@ -31,12 +31,12 @@ Other Tuya thermostats are unverified. Their protocol version or data points may
 
 ## Installation
 
-Download `harbour-felistermostat-1.0.0-24.aarch64.rpm` from the [v1.0.0 release](https://github.com/MiPal666/FelisTermostat/releases/tag/v1.0.0) and copy it to your Jolla's home directory. From the phone terminal, check the dependencies and install the package.
+Download the aarch64 RPM from the [latest release](https://github.com/MiPal666/FelisTermostat/releases/latest) and copy it to your Jolla's home directory. From the phone terminal, check the dependencies and install the package.
 
 ```bash
-rpm -q python3-base python3-libs pyotherside-qml-plugin-python3-qt5 sailfishsilica-qt5
-devel-su rpm -Uvh --test "$HOME/harbour-felistermostat-1.0.0-24.aarch64.rpm"
-devel-su rpm -Uvh "$HOME/harbour-felistermostat-1.0.0-24.aarch64.rpm"
+rpm -q python3-base python3-libs pyotherside-qml-plugin-python3-qt5 sailfishsilica-qt5 sailfishsecretsdaemon
+sudo rpm -Uvh --test "$HOME/harbour-felistermostat-1.0.2-1.aarch64.rpm"
+sudo rpm -Uvh "$HOME/harbour-felistermostat-1.0.2-1.aarch64.rpm"
 ```
 
 The RPM uses Sailfish OS's Python 3.11 runtime and keeps its Python packages in an app-private directory. The `rpm` command checks dependencies and reports missing packages for you to install through the phone's package manager.
@@ -50,7 +50,11 @@ The RPM uses Sailfish OS's Python 3.11 runtime and keeps its Python packages in 
 
 Normal operation uses the saved local credentials and requires no active Tuya Cloud API subscription. Resetting or re-pairing the thermostat can change its local key. Treat the key, Device ID and diagnostic exports as private.
 
-For manual provisioning, see the [example JSON](docs/thermostat.example.json). Replace all placeholders and save your private copy as `${XDG_CONFIG_HOME:-$HOME/.config}/cz.feliscatus/felistermostat/thermostat.json` on the phone with mode `0600`. The app loads that file on startup.
+Since 1.0.2, the entire connection configuration is stored in owner-only, device-lock-protected Sailfish Secrets. The local settings file contains only a schema number and an active encrypted slot identifier. An existing 1.0.1 configuration is automatically migrated after successful storage and read-back verification; an error leaves the previous configuration available for retry. The app does not fall back to plaintext on a Secrets error. Settings and Test connection do not display the stored Local Key.
+
+Before downgrading to 1.0.1, make sure you have your original connection details in a trusted secure location; that version cannot read the new Secrets marker. Do not copy secret-bearing files into the repository. Removing a legacy plaintext file cannot guarantee physical erasure from flash storage or external backups.
+
+For legacy manual provisioning, the [example JSON](docs/thermostat.example.json) documents the old format; use Settings instead for new installations.
 
 If you already have a private TinyTuya snapshot, the read-only diagnostic tool can extract one matching device into a new private file. Replace the example address before running the command.
 
@@ -75,7 +79,7 @@ The front end uses Qt 5, QML and Sailfish Silica, with a C++ launcher and a Pyth
 
 Use a working Sailfish SDK and an aarch64 build target. The default target in the script is `SailfishOS-5.1.0.11-aarch64.default`, used to build the RPM tested on Sailfish OS 5.2. Run `sfdk tools list` to see your installed targets. Pass your aarch64 target name as the second argument to the build script if it differs.
 
-From the project root, prepare an isolated wheel archive and run the build manually. The wheels target the phone's CPython 3.11 ABI and aarch64 glibc. Pinning the versions matches the package set in the tested RPM.
+From the project root, prepare an isolated wheel archive and run the build manually. The wheels target the phone's CPython 3.11 ABI and aarch64 glibc. Pinning the versions defines the wheel set for this maintenance release. Verify the actual packaged wheel versions and native SBOMs before distribution.
 
 ```bash
 felis_build_dir=$(mktemp -d)

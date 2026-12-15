@@ -1,5 +1,17 @@
 # Changelog
 
+## 1.0.2 · security maintenance (candidate)
+
+- Migrate local connection details to owner-only Sailfish Secrets with transactional read-back verification.
+- Reject malformed temperatures, unsafe local destinations and off-step relative setpoint changes.
+- Tighten config file validation, limits, locking and permissions; retain Sailjail with the required Secrets permission.
+- Update cryptography/OpenSSL and urllib3; add PIE, RELRO/NOW and strong stack protection.
+- Extend simulated regression tests for migration, failure handling and protocol validation.
+
+## 1.0.1
+
+- Previous published maintenance release.
+
 ## 1.0.0 · initial public release
 
 - Added local Tuya LAN 3.4 control for the EMOS GoSmart P56211 on Sailfish OS.
