@@ -221,6 +221,17 @@ class BackendTests(unittest.TestCase):
         self.assertEqual(self.change("unknown-mode")["error"], "command")
         self.assertEqual(self.fake.commands, [("read",), ("read",)])
 
+    def test_off_step_firmware_setpoint_cannot_generate_relative_write(self):
+        self.fake.dps["16"] = 196
+        self.assertEqual(self.change("increase")["error"], "range")
+        self.assertEqual(self.change("decrease")["error"], "range")
+        self.assertEqual(self.fake.commands, [("read",), ("read",)])
+
+    def test_corrupt_setpoint_prevents_any_control_write(self):
+        self.fake.dps["16"] = 99999
+        self.assertEqual(self.change("off"), {"state": None, "error": "response"})
+        self.assertEqual(self.fake.commands, [("read",)])
+
     def test_all_modes_can_be_selected_and_a_repeated_selection_does_not_write(self):
         for mode in ("manual", "temporary", "boost", "holiday", "auto"):
             with self.subTest(mode=mode):
@@ -265,6 +276,21 @@ class BackendTests(unittest.TestCase):
                 self.assertEqual(self.fake.commands, [("read",), ("write", dp, value), ("read",), ("read",)])
 
 
+class FakeSecrets:
+    def __init__(self):
+        self.records = {}
+
+    def __call__(self, operation, slot, payload=b""):
+        if operation == "read":
+            return self.records.get(slot)
+        if operation == "delete":
+            return b"" if self.records.pop(slot, None) is not None else None
+        if operation == "store" and slot not in self.records:
+            self.records[slot] = payload
+            return b""
+        raise DeviceError("configSecrets")
+
+
 class ConnectionSettingsTests(unittest.TestCase):
     def setUp(self):
         directory = tempfile.TemporaryDirectory()
@@ -272,6 +298,10 @@ class ConnectionSettingsTests(unittest.TestCase):
         self.path = Path(directory.name) / "felistermostat" / "thermostat.json"
         self.address = "192.0.2.1"
         self.key = "1" * 16
+        self.secrets = FakeSecrets()
+        secret_patch = patch.object(backend, "secret_call", side_effect=self.secrets)
+        secret_patch.start()
+        self.addCleanup(secret_patch.stop)
 
     def test_new_settings_are_private_and_editing_does_not_return_the_key(self):
         self.assertEqual(backend.connection_settings(self.path)["error"], "configMissing")
@@ -305,7 +335,8 @@ class ConnectionSettingsTests(unittest.TestCase):
         with patch.object(backend.os, "replace", side_effect=OSError):
             self.assertEqual(backend.save_connection(self.path, self.address, "second", ""), {"error": "configSave"})
         self.assertEqual(self.path.read_bytes(), before)
-        self.assertEqual(list(self.path.parent.iterdir()), [self.path])
+        self.assertEqual({p.name for p in self.path.parent.iterdir()},
+                         {self.path.name, ".credentials.lock"})
 
     def test_pasted_key_accepts_surrounding_whitespace_without_changing_valid_keys(self):
         pasted = "\u00a0\t" + self.key + "\r\n"
@@ -322,6 +353,90 @@ class ConnectionSettingsTests(unittest.TestCase):
                          {"error": "configKey"})
 
 
+    def legacy_config(self):
+        self.path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        config = {"ip": self.address, "id": "legacy", "key": self.key}
+        self.path.write_text(json.dumps(config))
+        self.path.chmod(0o600)
+        return config
+
+    def test_legacy_migration_verifies_secret_before_removing_plaintext(self):
+        expected = self.legacy_config()
+        self.assertEqual(backend.load_config(self.path), expected)
+        marker = json.loads(self.path.read_text())
+        self.assertEqual(marker, {"schema": 1, "slot": "a"})
+        self.assertNotIn(self.key, self.path.read_text())
+        self.assertEqual(json.loads(self.secrets.records["a"]), expected)
+        self.assertEqual(backend.load_config(self.path), expected)
+
+    def test_migration_store_failure_preserves_legacy_and_never_uses_network(self):
+        self.legacy_config()
+        before = self.path.read_bytes()
+        with patch.object(backend, "secret_call", side_effect=DeviceError("configSecrets")):
+            with patch.object(backend, "transport_for") as transport:
+                self.assertEqual(backend.refresh(self.path),
+                                 {"state": None, "error": "configSecrets"})
+                transport.assert_not_called()
+        self.assertEqual(self.path.read_bytes(), before)
+
+    def test_migration_mismatched_readback_preserves_legacy(self):
+        self.legacy_config()
+        before = self.path.read_bytes()
+        def bad_read(operation, slot, payload=b""):
+            return b"wrong" if operation == "read" else self.secrets(operation, slot, payload)
+        with patch.object(backend, "secret_call", side_effect=bad_read):
+            self.assertEqual(backend.connection_settings(self.path)["error"], "configSecrets")
+        self.assertEqual(self.path.read_bytes(), before)
+
+    def test_failed_pointer_update_preserves_previous_encrypted_configuration(self):
+        self.assertEqual(backend.save_connection(self.path, self.address, "old", self.key),
+                         {"error": ""})
+        before = self.path.read_bytes()
+        with patch.object(backend.os, "replace", side_effect=OSError):
+            self.assertEqual(backend.save_connection(self.path, self.address, "new", "2" * 16),
+                             {"error": "configSave"})
+        self.assertEqual(self.path.read_bytes(), before)
+        self.assertEqual(backend.load_config(self.path)["id"], "old")
+        self.assertEqual(backend.save_connection(self.path, self.address, "new", "2" * 16),
+                         {"error": ""})
+        self.assertEqual(backend.load_config(self.path)["id"], "new")
+        self.assertEqual(set(self.secrets.records), {"b"})
+
+    def test_missing_active_secret_never_falls_back_to_retired_slot(self):
+        backend.save_connection(self.path, self.address, "old", self.key)
+        payload = self.secrets.records.pop("a")
+        self.secrets.records["b"] = payload
+        self.assertEqual(backend.connection_settings(self.path)["error"], "configSecrets")
+
+    def test_config_symlink_and_oversized_file_are_rejected(self):
+        self.path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        other = self.path.parent / "other.json"
+        other.write_text(json.dumps({"ip": self.address, "id": "legacy", "key": self.key}))
+        other.chmod(0o600)
+        self.path.symlink_to(other)
+        self.assertEqual(backend.connection_settings(self.path)["error"], "configInvalid")
+        self.path.unlink()
+        self.path.write_bytes(b" " * (backend.MAX_CONFIG_BYTES + 1))
+        self.path.chmod(0o600)
+        self.assertEqual(backend.connection_settings(self.path)["error"], "configInvalid")
+
+    def test_invalid_destination_and_control_character_key_rejected(self):
+        for address in ("127.0.0.1", "224.0.0.1", "0.1.2.3", "240.0.0.1", "8.8.8.8"):
+            with self.subTest(address=address):
+                self.assertEqual(backend.save_connection(self.path, address, "id", self.key),
+                                 {"error": "configAddress"})
+        self.assertEqual(backend.save_connection(self.path, self.address, "id", "x" * 15 + chr(0)),
+                         {"error": "configKey"})
+
+    def test_marker_contains_only_slot_and_schema_on_all_saves(self):
+        backend.save_connection(self.path, self.address, "first", self.key)
+        backend.save_connection(self.path, self.address, "second", "")
+        self.assertEqual(json.loads(self.path.read_text()), {"schema": 1, "slot": "b"})
+        self.assertEqual(stat.S_IMODE(self.path.stat().st_mode), 0o600)
+        self.assertEqual(stat.S_IMODE(self.path.parent.stat().st_mode), 0o700)
+        self.assertEqual(backend.load_config(self.path)["key"], self.key)
+
+
 class DecoderTests(unittest.TestCase):
     def test_all_firmware_modes_and_heating_are_reported(self):
         for mode in ("auto", "temporary", "manual", "boost", "holiday"):
@@ -336,8 +451,13 @@ class DecoderTests(unittest.TestCase):
             with self.subTest(response=response), self.assertRaisesRegex(DeviceError, "^response$"):
                 decode_status(response)
 
+    def test_implausible_temperatures_are_rejected(self):
+        for dp, value in (("16", 49), ("16", 351), ("24", -1001), ("24", 1501), ("24", 10 ** 30)):
+            with self.subTest(dp=dp, value=value), self.assertRaisesRegex(DeviceError, "^response$"):
+                decode_status({"dps": {**INITIAL_DPS, dp: value}})
+
     def test_config_permissions_and_validation(self):
-        with tempfile.TemporaryDirectory() as directory:
+        with patch.object(backend, "secret_call", side_effect=FakeSecrets()), tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "thermostat.json"
             with self.assertRaisesRegex(DeviceError, "^configMissing$"):
                 backend.load_config(path)
