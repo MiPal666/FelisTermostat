@@ -29,6 +29,12 @@ Captured on a Jolla Phone 2026 with Czech selected (build 1.0.0-20).
 
 Other Tuya thermostats are unverified. Their protocol version or data points may differ. The phone needs a route to the thermostat's LAN address. A VPN can provide this route when its routing and firewall rules permit TCP port 6668 from the phone to the thermostat. Prefer a private VPN for remote use and keep the thermostat's port off the public internet.
 
+## Install via Harpoon
+
+Open [Harpoon](https://github.com/JuhaniLehtimaeki/Harpoon), choose **Scan QR code** and scan the code below to add the application and receive future updates from GitHub Releases. Alternatively, add the [repository URL](https://github.com/MiPal666/FelisTermostat) manually.
+
+<img src="docs/harpoon-qr.svg" alt="Harpoon QR code for FelisTermostat" width="222">
+
 ## Installation
 
 Download the aarch64 RPM from the [latest release](https://github.com/MiPal666/FelisTermostat/releases/latest) and copy it to your Jolla's home directory. From the phone terminal, check the dependencies and install the package.
